@@ -85,7 +85,7 @@ def text_to_pcm(text):
     mp3 = asyncio.run(tts_mp3(text))
     decoded = miniaudio.decode(mp3,
         output_format=miniaudio.SampleFormat.SIGNED16,
-        nchannels=1, sample_rate=24000)
+        nchannels=1, sample_rate=16000)
     return decoded.samples.tobytes()
 
 @app.route("/health")
