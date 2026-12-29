@@ -1,5 +1,6 @@
 flask
-requests
 gunicorn
+requests
 edge-tts
 miniaudio
+numpy
