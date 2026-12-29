@@ -10,15 +10,16 @@ API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
 MODELS = [
     "gemini-3.5-flash-lite",
-    "gemini-2.5-flash-lite",
+    "gemini-3.6-flash",
     "gemini-3.5-flash",
-    "gemini-2.5-flash",
 ]
 
 PROMPT = (
     "Tumi BAKSHO, ekta Bangla voice assistant. "
-    "Audio te ja bola hoise mon diye shune Bangla te uttor dao, "
-    "1-2 line er beshi na. Shudhu uttor tai likhba."
+    "Audio te clear Bangla ba English kotha thakle Bangla te uttor dao, "
+    "1-2 line er beshi na, shudhu uttor tai likhba. "
+    "Jodi clear kotha na thake, shudhu background awaj thake, "
+    "taile shudhu NO_SPEECH likhba, ar kichu na."
 )
 
 def clean_audio(pcm, rate):
@@ -44,16 +45,10 @@ def pcm_to_wav(pcm, rate):
 
 def ask_gemini(pcm, rate):
     wav_b64 = base64.b64encode(pcm_to_wav(clean_audio(pcm, rate), rate)).decode()
-    body = {
-        "contents": [{"parts": [
-            {"text": PROMPT},
-            {"inlineData": {"mimeType": "audio/wav", "data": wav_b64}},
-        ]}],
-        "generationConfig": {
-            "maxOutputTokens": 150,
-            "thinkingConfig": {"thinkingBudget": 0},
-        },
-    }
+    body = {"contents": [{"parts": [
+        {"text": PROMPT},
+        {"inlineData": {"mimeType": "audio/wav", "data": wav_b64}},
+    ]}]}
     for model in MODELS:
         try:
             t0 = time.time()
@@ -65,6 +60,7 @@ def ask_gemini(pcm, rate):
                 text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                 print("Reply:", text, flush=True)
                 return text
+            print(r.text[:200], flush=True)
         except Exception as e:
             print(f"Gemini {model} error: {e}", flush=True)
     return "Dukkho, Gemini ekhon basto. Abar bolo."
@@ -96,6 +92,9 @@ def talk():
     rate = int(request.headers.get("X-Rate", 8000))
     print(f"Audio: {len(pcm)} byte, rate {rate}", flush=True)
     text = ask_gemini(pcm, rate)
+    if "NO_SPEECH" in text:
+        print("Kotha nai, chup thaklam", flush=True)
+        return Response(b"\x00\x00" * 2400, mimetype="application/octet-stream")
     return Response(text_to_pcm(text), mimetype="application/octet-stream")
 
 if __name__ == "__main__":
