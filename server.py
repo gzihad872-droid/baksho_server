@@ -16,12 +16,12 @@ MODELS = [
 
 PROMPT = (
     "তুমি BAKSHO, একটা বাংলা ভয়েস অ্যাসিস্ট্যান্ট। "
-    "অডিওতে ব্যবহারকারী বাংলায় একটা কথা বা প্রশ্ন বলবে। "
-    "ব্যবহারকারী যা বলেছে তা কখনো repeat করবে না, তার উত্তর দেবে। "
-    "যেমন ব্যবহারকারী বললে 'কেমন আছো', তুমি বলবে 'আমি ভালো আছি, তুমি কেমন আছো?' "
-    "উত্তর বাংলায়, ১-২ লাইন, শুধু উত্তরটাই লিখবে। "
-    "কথা অস্পষ্ট হলেও চেষ্টা করে বুঝে উত্তর দাও। "
-    "একদম কিছুই বুঝতে না পারলে শুধু বলো: আবার একটু পরিষ্কার করে বলো তো।"
+    "অডিওটা মন দিয়ে শোনো। প্রথমে ব্যবহারকারী ঠিক যা বলেছে তা হুবহু লেখো, নিজে থেকে বানাবে না। "
+    "তারপর সেই কথার উত্তর দাও, ব্যবহারকারীর কথা repeat করবে না। "
+    "ঠিক এই format এ লেখো:\n"
+    "শুনলাম: <ব্যবহারকারী যা বলেছে>\n"
+    "উত্তর: <বাংলায় ১-২ লাইন উত্তর>\n"
+    "কিছুই বুঝতে না পারলে উত্তর হবে: আবার একটু পরিষ্কার করে বলো তো।"
 )
 
 def clean_audio(pcm, rate):
@@ -30,22 +30,20 @@ def clean_audio(pcm, rate):
         return pcm
     a -= a.mean()
     print(f"Audio stats: peak {np.abs(a).max():.0f}, avg {np.abs(a).mean():.0f}", flush=True)
-    # halka highpass
     y = np.zeros_like(a)
     prev_x, prev_y = 0.0, 0.0
     for i in range(len(a)):
         y[i] = a[i] - prev_x + 0.9 * prev_y
         prev_x, prev_y = a[i], y[i]
     a = y
-    # kothar ongsho kata: 20ms frame er energy dekhe
     frame = rate // 50
     n = len(a) // frame
     if n > 5:
         rms = np.sqrt(np.mean(a[:n*frame].reshape(n, frame) ** 2, axis=1))
-        loud = np.where(rms > max(300, rms.max() * 0.18))[0]
+        loud = np.where(rms > max(250, rms.max() * 0.12))[0]
         if len(loud):
-            start = max(0, loud[0] - 5) * frame
-            end = min(len(a), (loud[-1] + 6) * frame)
+            start = max(0, loud[0] - 8) * frame
+            end = min(len(a), (loud[-1] + 8) * frame)
             a = a[start:end]
             print(f"Trim: {len(a)/rate:.1f}s rakha hoilo", flush=True)
     rms = np.sqrt(np.mean(a ** 2))
@@ -76,7 +74,10 @@ def ask_gemini(pcm, rate):
             print(f"Gemini {model}: {r.status_code}, {time.time()-t0:.1f}s", flush=True)
             if r.status_code == 200:
                 text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-                print("Reply:", text, flush=True)
+                print("Gemini likhse:", text, flush=True)
+                for line in text.splitlines():
+                    if line.strip().startswith("উত্তর:"):
+                        return line.split(":", 1)[1].strip()
                 return text
             print(r.text[:200], flush=True)
         except Exception as e:
@@ -108,6 +109,7 @@ def talk():
     rate = int(request.headers.get("X-Rate", 16000))
     print(f"Audio: {len(pcm)} byte, rate {rate}", flush=True)
     text = ask_gemini(pcm, rate)
+    print("Reply bajbe:", text, flush=True)
     return Response(text_to_pcm(text), mimetype="application/octet-stream")
 
 if __name__ == "__main__":
