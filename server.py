@@ -16,10 +16,11 @@ MODELS = [
 
 PROMPT = (
     "Tumi BAKSHO, ekta Bangla voice assistant. "
-    "Audio te clear Bangla ba English kotha thakle Bangla te uttor dao, "
-    "1-2 line er beshi na, shudhu uttor tai likhba. "
-    "Jodi clear kotha na thake, shudhu background awaj thake, "
-    "taile shudhu NO_SPEECH likhba, ar kichu na."
+    "Audio te manush er kotha thakle Bangla te uttor dao, 1-2 line, "
+    "shudhu uttor tai likhba. Kotha osposhto hoileo chesta kore bujhe uttor dao, "
+    "ekdom na bujhle bolo: Abar ektu clear kore bolo to. "
+    "Shudhu jodi kono manush er awaj ei na thake, khali background noise thake, "
+    "taile shudhu NO_SPEECH likhba."
 )
 
 def clean_audio(pcm, rate):
@@ -27,6 +28,7 @@ def clean_audio(pcm, rate):
     if len(a) == 0:
         return pcm
     a -= a.mean()
+    print(f"Audio stats: peak {np.abs(a).max():.0f}, avg {np.abs(a).mean():.0f}", flush=True)
     loud = np.where(np.abs(a) > 800)[0]
     if len(loud):
         pad = rate // 5
@@ -74,12 +76,10 @@ async def tts_mp3(text):
     return out
 
 def text_to_pcm(text):
-    t0 = time.time()
     mp3 = asyncio.run(tts_mp3(text))
     decoded = miniaudio.decode(mp3,
         output_format=miniaudio.SampleFormat.SIGNED16,
         nchannels=1, sample_rate=24000)
-    print(f"TTS: {time.time()-t0:.1f}s", flush=True)
     return decoded.samples.tobytes()
 
 @app.route("/health")
