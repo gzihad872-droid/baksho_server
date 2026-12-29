@@ -30,20 +30,18 @@ def clean_audio(pcm, rate):
         return pcm
     a -= a.mean()
     print(f"Audio stats: peak {np.abs(a).max():.0f}, avg {np.abs(a).mean():.0f}", flush=True)
-    # highpass: ghor ghor low awaj kata
+    # halka highpass
     y = np.zeros_like(a)
     prev_x, prev_y = 0.0, 0.0
     for i in range(len(a)):
-        y[i] = a[i] - prev_x + 0.95 * prev_y
+        y[i] = a[i] - prev_x + 0.9 * prev_y
         prev_x, prev_y = a[i], y[i]
     a = y
-    loud = np.where(np.abs(a) > 500)[0]
-    if len(loud):
-        pad = rate // 5
-        a = a[max(0, loud[0] - pad):min(len(a), loud[-1] + pad)]
-    peak = np.abs(a).max()
-    if peak > 0:
-        a = a * (26000 / peak)
+    # RMS normalize, peak click e kotha choto hobe na
+    rms = np.sqrt(np.mean(a ** 2))
+    if rms > 0:
+        a = a * (6000 / rms)
+    a = np.tanh(a / 20000) * 20000
     return np.clip(a, -32768, 32767).astype(np.int16).tobytes()
 
 def pcm_to_wav(pcm, rate):
