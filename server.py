@@ -19,12 +19,9 @@ PROMPT = (
     "Audio te user ekta proshno ba kotha bolbe. "
     "User ja bolse ta kokhono repeat korba na, tar uttor diba. "
     "Jemon user bolle 'kemon aso', tumi bolba 'Ami valo asi, tumi kemon aso?' "
-    "User bolle 'tumar nam ki', tumi bolba 'Amar nam BAKSHO.' "
     "Uttor Bangla te, 1-2 line, shudhu uttor tai likhba. "
-    "Kotha osposhto hoileo chesta kore bujhe uttor dao, "
-    "ekdom na bujhle bolo: Abar ektu clear kore bolo to. "
-    "Shudhu jodi kono manush er awaj ei na thake, khali background noise thake, "
-    "taile shudhu NO_SPEECH likhba."
+    "Kotha osposhto hoileo chesta kore bujhe uttor dao. "
+    "Ekdom kichui bujhte na parle shudhu bolo: Abar ektu clear kore bolo to."
 )
 
 def clean_audio(pcm, rate):
@@ -33,13 +30,20 @@ def clean_audio(pcm, rate):
         return pcm
     a -= a.mean()
     print(f"Audio stats: peak {np.abs(a).max():.0f}, avg {np.abs(a).mean():.0f}", flush=True)
-    loud = np.where(np.abs(a) > 800)[0]
+    # highpass: ghor ghor low awaj kata
+    y = np.zeros_like(a)
+    prev_x, prev_y = 0.0, 0.0
+    for i in range(len(a)):
+        y[i] = a[i] - prev_x + 0.95 * prev_y
+        prev_x, prev_y = a[i], y[i]
+    a = y
+    loud = np.where(np.abs(a) > 500)[0]
     if len(loud):
         pad = rate // 5
         a = a[max(0, loud[0] - pad):min(len(a), loud[-1] + pad)]
     peak = np.abs(a).max()
     if peak > 0:
-        a = a * (28000 / peak)
+        a = a * (26000 / peak)
     return np.clip(a, -32768, 32767).astype(np.int16).tobytes()
 
 def pcm_to_wav(pcm, rate):
@@ -96,9 +100,6 @@ def talk():
     rate = int(request.headers.get("X-Rate", 8000))
     print(f"Audio: {len(pcm)} byte, rate {rate}", flush=True)
     text = ask_gemini(pcm, rate)
-    if "NO_SPEECH" in text:
-        print("Kotha nai, chup thaklam", flush=True)
-        return Response(b"\x00\x00" * 2400, mimetype="application/octet-stream")
     return Response(text_to_pcm(text), mimetype="application/octet-stream")
 
 if __name__ == "__main__":
