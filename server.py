@@ -9,8 +9,8 @@ app = Flask(__name__)
 API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
 MODELS = [
-    "gemini-3.5-flash-lite",
     "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
     "gemini-3.5-flash",
 ]
 
