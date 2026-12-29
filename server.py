@@ -15,13 +15,13 @@ MODELS = [
 ]
 
 PROMPT = (
-    "Tumi BAKSHO, ekta Bangla voice assistant. "
-    "Audio te user ekta proshno ba kotha bolbe. "
-    "User ja bolse ta kokhono repeat korba na, tar uttor diba. "
-    "Jemon user bolle 'kemon aso', tumi bolba 'Ami valo asi, tumi kemon aso?' "
-    "Uttor Bangla te, 1-2 line, shudhu uttor tai likhba. "
-    "Kotha osposhto hoileo chesta kore bujhe uttor dao. "
-    "Ekdom kichui bujhte na parle shudhu bolo: Abar ektu clear kore bolo to."
+    "তুমি BAKSHO, একটা বাংলা ভয়েস অ্যাসিস্ট্যান্ট। "
+    "অডিওতে ব্যবহারকারী বাংলায় একটা কথা বা প্রশ্ন বলবে। "
+    "ব্যবহারকারী যা বলেছে তা কখনো repeat করবে না, তার উত্তর দেবে। "
+    "যেমন ব্যবহারকারী বললে 'কেমন আছো', তুমি বলবে 'আমি ভালো আছি, তুমি কেমন আছো?' "
+    "উত্তর বাংলায়, ১-২ লাইন, শুধু উত্তরটাই লিখবে। "
+    "কথা অস্পষ্ট হলেও চেষ্টা করে বুঝে উত্তর দাও। "
+    "একদম কিছুই বুঝতে না পারলে শুধু বলো: আবার একটু পরিষ্কার করে বলো তো।"
 )
 
 def clean_audio(pcm, rate):
@@ -37,7 +37,17 @@ def clean_audio(pcm, rate):
         y[i] = a[i] - prev_x + 0.9 * prev_y
         prev_x, prev_y = a[i], y[i]
     a = y
-    # RMS normalize, peak click e kotha choto hobe na
+    # kothar ongsho kata: 20ms frame er energy dekhe
+    frame = rate // 50
+    n = len(a) // frame
+    if n > 5:
+        rms = np.sqrt(np.mean(a[:n*frame].reshape(n, frame) ** 2, axis=1))
+        loud = np.where(rms > max(300, rms.max() * 0.18))[0]
+        if len(loud):
+            start = max(0, loud[0] - 5) * frame
+            end = min(len(a), (loud[-1] + 6) * frame)
+            a = a[start:end]
+            print(f"Trim: {len(a)/rate:.1f}s rakha hoilo", flush=True)
     rms = np.sqrt(np.mean(a ** 2))
     if rms > 0:
         a = a * (6000 / rms)
@@ -71,7 +81,7 @@ def ask_gemini(pcm, rate):
             print(r.text[:200], flush=True)
         except Exception as e:
             print(f"Gemini {model} error: {e}", flush=True)
-    return "Dukkho, Gemini ekhon basto. Abar bolo."
+    return "দুঃখিত, Gemini এখন ব্যস্ত। আবার বলো।"
 
 async def tts_mp3(text):
     comm = edge_tts.Communicate(text, "bn-BD-NabanitaNeural", rate="+10%")
@@ -95,7 +105,7 @@ def health():
 @app.route("/talk", methods=["POST"])
 def talk():
     pcm = request.get_data()
-    rate = int(request.headers.get("X-Rate", 8000))
+    rate = int(request.headers.get("X-Rate", 16000))
     print(f"Audio: {len(pcm)} byte, rate {rate}", flush=True)
     text = ask_gemini(pcm, rate)
     return Response(text_to_pcm(text), mimetype="application/octet-stream")
