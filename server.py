@@ -1,4 +1,4 @@
-import os, io, wave, asyncio, base64, time
+import os, io, wave, asyncio, base64, time, re
 import requests
 import edge_tts
 import miniaudio
@@ -17,12 +17,21 @@ MODELS = [
 PROMPT = (
     "তুমি BAKSHO, একটা বাংলা ভয়েস অ্যাসিস্ট্যান্ট। "
     "অডিওটা মন দিয়ে শোনো। প্রথমে ব্যবহারকারী ঠিক যা বলেছে তা হুবহু লেখো, নিজে থেকে বানাবে না। "
+    "ব্যবহারকারী তোমাকে 'বাকশো' বলে ডাকতে পারে, ডাকলে শুনলাম লাইনে সেটা লিখবে। "
     "তারপর সেই কথার উত্তর দাও, ব্যবহারকারীর কথা repeat করবে না। "
+    "শুধু 'বাকশো' বলে ডাকলে আর কিছু না বললে উত্তর হবে: হুম, বলো। "
+    "'বাকশো' বলে তারপর প্রশ্ন করলে নামটা বাদ দিয়ে প্রশ্নের উত্তর দাও। "
     "ঠিক এই format এ লেখো:\n"
     "শুনলাম: <ব্যবহারকারী যা বলেছে>\n"
     "উত্তর: <বাংলায় ১-২ লাইন উত্তর>\n"
     "কিছুই বুঝতে না পারলে উত্তর হবে: আবার একটু পরিষ্কার করে বলো তো।"
 )
+
+WAKE_WORDS = ["বাক্স", "বাকশ", "বক্স", "বাকসো", "baksho", "বাক্‌শো"]
+
+def has_wake_word(heard):
+    h = re.sub(r"[^\w\u0980-\u09FF]", "", heard.lower())
+    return any(w.replace("‌", "") in h for w in WAKE_WORDS)
 
 def clean_audio(pcm, rate):
     a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
@@ -75,14 +84,20 @@ def ask_gemini(pcm, rate):
             if r.status_code == 200:
                 text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                 print("Gemini likhse:", text, flush=True)
+                heard, answer = "", ""
                 for line in text.splitlines():
-                    if line.strip().startswith("উত্তর:"):
-                        return line.split(":", 1)[1].strip()
-                return text
+                    line = line.strip()
+                    if line.startswith("শুনলাম:"):
+                        heard = line.split(":", 1)[1].strip()
+                    elif line.startswith("উত্তর:"):
+                        answer = line.split(":", 1)[1].strip()
+                if not answer:
+                    answer = text
+                return heard, answer
             print(r.text[:200], flush=True)
         except Exception as e:
             print(f"Gemini {model} error: {e}", flush=True)
-    return "দুঃখিত, Gemini এখন ব্যস্ত। আবার বলো।"
+    return "", "দুঃখিত, Gemini এখন ব্যস্ত। আবার বলো।"
 
 async def tts_mp3(text):
     comm = edge_tts.Communicate(text, "bn-BD-NabanitaNeural", rate="+10%")
@@ -107,10 +122,19 @@ def health():
 def talk():
     pcm = request.get_data()
     rate = int(request.headers.get("X-Rate", 16000))
-    print(f"Audio: {len(pcm)} byte, rate {rate}", flush=True)
-    text = ask_gemini(pcm, rate)
+    awake = request.headers.get("X-Awake", "1") == "1"
+    print(f"Audio: {len(pcm)} byte, rate {rate}, awake {awake}", flush=True)
+    heard, text = ask_gemini(pcm, rate)
+    print("Shunse:", heard, flush=True)
+    if not awake and not has_wake_word(heard):
+        print("Baksho bole nai, reply off", flush=True)
+        resp = Response("", status=204)
+        resp.headers["X-Wake"] = "0"
+        return resp
     print("Reply bajbe:", text, flush=True)
-    return Response(text_to_pcm(text), mimetype="application/octet-stream")
+    resp = Response(text_to_pcm(text), mimetype="application/octet-stream")
+    resp.headers["X-Wake"] = "1"
+    return resp
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
