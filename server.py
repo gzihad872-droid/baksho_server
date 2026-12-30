@@ -27,11 +27,12 @@ PROMPT = (
     "কিছুই বুঝতে না পারলে উত্তর হবে: আবার একটু পরিষ্কার করে বলো তো।"
 )
 
-WAKE_WORDS = ["বাক্স", "বাকশ", "বক্স", "বাকসো", "baksho", "বাক্‌শো"]
-
 def has_wake_word(heard):
-    h = re.sub(r"[^\w\u0980-\u09FF]", "", heard.lower())
-    return any(w.replace("‌", "") in h for w in WAKE_WORDS)
+    words = re.findall(r"[\w\u0980-\u09FF]+", heard.lower())
+    if not words:
+        return False
+    first = words[0]
+    return any(first.startswith(w) for w in ["বাক্স", "বাকশ", "বক্স", "বাকসো", "baksho"])
 
 def clean_audio(pcm, rate):
     a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
