@@ -1,159 +1,210 @@
-import os, io, wave, asyncio, base64, time, re
+import os
+import io
+import json
+import base64
+import wave
+import asyncio
+import numpy as np
 import requests
 import edge_tts
 import miniaudio
-import numpy as np
 from flask import Flask, request, Response
 
 app = Flask(__name__)
-API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
-MODELS = [
-    "gemini-3.5-flash-lite",
-    "gemini-3.6-flash",
-    "gemini-3.5-flash",
-]
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
+MODELS = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.5-flash"]
+VOICE = "bn-BD-NabanitaNeural"
+SPEAKER_THRESHOLD = 0.80
 
-PROMPT = (
-    "তুমি একটা বাংলা ভয়েস অ্যাসিস্ট্যান্ট, নাম বাকশো। "
-    "অডিওতে যা স্পষ্ট শোনা যায় শুধু তাই লেখো। "
-    "যা শোনোনি তা কখনো বানাবে না। আবহাওয়া, বৃষ্টি, খবর এসব নিজে থেকে বলবে না, "
-    "শুধু জিজ্ঞেস করলেই বলবে। "
-    "কথা বুঝতে না পারলে শুনলাম লাইনে যা শুনেছ তাই লিখে, "
-    "উত্তরে বলো: ঠিক বুঝলাম না, আবার বলো তো। "
-    "শুধু মানুষের গলার কোনো শব্দই না থাকলে শুনলাম লাইনে লেখো: নেই। "
-    "ব্যবহারকারী 'বাকশো' বলে ডাকতে পারে। স্পষ্ট শুনলে শুনলাম লাইনে 'বাকশো' লিখবে, না শুনলে কখনো লিখবে না। "
-    "শুরুতে বাকশো থাকলে সেটা বাদ দিয়ে বাকি কথার উত্তর দাও। "
-    "কেউ 'কি করো' বললে নিজের কথা বলবে, যেমন বসে আছি, তোমার কথা শুনছি। "
-    "উত্তর হবে বাংলায় ২-৩টা বাক্য, মোট ১৫ থেকে ২২টা শব্দ, বন্ধুর মতো সহজ ভাষায়। "
-    "ঠিক এই format এ লেখো:\n"
-    "শুনলাম: <যা শুনেছ>\n"
-    "উত্তর: <উত্তর>"
-)
+WAKE_WORDS = ["baksho", "bakso", "baxo", "বাক্স", "বাকশো", "বাক্সো"]
 
-WAKE = ("বাক্স", "বাকশ", "বাকস", "বক্স", "বকশ", "বাস্ক", "বাশক",
-        "পাকশ", "পাকস", "baksho", "bakso", "box")
+def voice_embedding(pcm_bytes, rate=16000):
+    audio = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+    if len(audio) < rate // 2:
+        return None
+    frame = int(rate * 0.025)
+    hop = int(rate * 0.010)
+    window = np.hanning(frame)
+    frames = []
+    energies = []
+    for start in range(0, len(audio) - frame, hop):
+        seg = audio[start:start + frame]
+        energies.append(np.mean(seg ** 2))
+        frames.append(seg * window)
+    if not frames:
+        return None
+    frames = np.array(frames)
+    energies = np.array(energies)
+    cutoff = max(np.percentile(energies, 60), 1e-5)
+    voiced = frames[energies >= cutoff]
+    if len(voiced) < 10:
+        voiced = frames
 
-def check_wake(heard):
-    clean = heard.lower().replace("\u200c", "").replace("\u200d", "")
-    words = re.findall(r"[\w\u0980-\u09FF]+", clean)
-    for i, word in enumerate(words[:3]):
-        if word.startswith(WAKE):
-            return True, len(words) == i + 1
-    return False, False
+    spectrum = np.abs(np.fft.rfft(voiced, n=512, axis=1)) ** 2
+    freqs = np.fft.rfftfreq(512, 1.0 / rate)
 
-def clean_audio(pcm, rate):
-    a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
-    if len(a) == 0:
-        return pcm
-    a -= a.mean()
-    print(f"Audio stats: peak {np.abs(a).max():.0f}, avg {np.abs(a).mean():.0f}", flush=True)
+    def hz_to_mel(hz):
+        return 2595 * np.log10(1 + hz / 700.0)
 
-    frame = rate // 50
-    n = len(a) // frame
-    if n > 5:
-        rms = np.sqrt(np.mean(a[:n*frame].reshape(n, frame) ** 2, axis=1))
-        loud = np.where(rms > max(150, rms.max() * 0.06))[0]
-        if len(loud):
-            start = max(0, loud[0] - 15) * frame
-            end = min(len(a), (loud[-1] + 15) * frame)
-            a = a[start:end]
-            print(f"Trim: {len(a)/rate:.1f}s rakha hoilo", flush=True)
+    def mel_to_hz(mel):
+        return 700 * (10 ** (mel / 2595.0) - 1)
 
-    peak = np.abs(a).max()
-    if peak > 500:
-        a = a * (24000 / peak)
-    return np.clip(a, -32768, 32767).astype(np.int16).tobytes()
+    mel_points = np.linspace(hz_to_mel(80), hz_to_mel(7600), 26)
+    hz_points = mel_to_hz(mel_points)
+    filters = np.zeros((24, len(freqs)))
+    for i in range(24):
+        left, center, right = hz_points[i], hz_points[i + 1], hz_points[i + 2]
+        for j, f in enumerate(freqs):
+            if left <= f <= center:
+                filters[i, j] = (f - left) / max(center - left, 1)
+            elif center < f <= right:
+                filters[i, j] = (right - f) / max(right - center, 1)
 
-def pcm_to_wav(pcm, rate):
+    mel_energy = np.dot(spectrum, filters.T)
+    log_mel = np.log(mel_energy + 1e-6)
+    emb = np.concatenate([log_mel.mean(axis=0), log_mel.std(axis=0)])
+    emb = emb - emb.mean()
+    norm = np.linalg.norm(emb)
+    if norm == 0:
+        return None
+    return emb / norm
+
+def speaker_check(pcm_bytes, rate, saved_csv):
+    if not saved_csv:
+        return "unknown", 0.0
+    try:
+        saved = np.array([float(x) for x in saved_csv.split(",")], dtype=np.float32)
+    except ValueError:
+        return "unknown", 0.0
+    emb = voice_embedding(pcm_bytes, rate)
+    if emb is None or len(saved) != len(emb):
+        return "unknown", 0.0
+    saved = saved / max(np.linalg.norm(saved), 1e-9)
+    score = float(np.dot(emb, saved))
+    return ("vai" if score >= SPEAKER_THRESHOLD else "other"), score
+
+def pcm_to_wav(pcm_bytes, rate=16000):
     buf = io.BytesIO()
-    with wave.open(buf, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(rate)
-        w.writeframes(pcm)
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(pcm_bytes)
     return buf.getvalue()
 
-def ask_gemini(pcm, rate):
-    wav_b64 = base64.b64encode(pcm_to_wav(clean_audio(pcm, rate), rate)).decode()
-    body = {
-        "contents": [{"parts": [
-            {"text": PROMPT},
-            {"inlineData": {"mimeType": "audio/wav", "data": wav_b64}},
-        ]}],
-        "generationConfig": {"temperature": 0},
+def ask_gemini(wav_bytes, awake, speaker):
+    if speaker == "vai":
+        who = "Kotha bolse tomar malik, take 'vai' bole dakba."
+    elif speaker == "other":
+        who = "Kotha bolse onno ekjon manush, vai na. Take vai bolba na, formal vabe kotha bolba."
+    else:
+        who = "Ke bolse jana nai."
+    prompt = f"""Tumi Baksho, ekta choto Bangla voice assistant robot.
+{who}
+Audio ta shune shudhu ei JSON ta dao, ar kichu na:
+{{"heard": "ja shunso Bangla te", "reply": "tomar uttor"}}
+Niyom:
+- Reply Roman Bangla te, 15 theke 22 word er moddhe, natural vabe.
+- Ja jano na ta banaiya bolba na. Weather, somoy, baire ki hoitese eigula na janle bolba jano na.
+- Shudhu 'Baksho' bolle choto kore sara dao, jemon 'ha vai bolo'.
+- Kotha bujhte na parle bolba abar bolte.
+"""
+    payload = {
+        "contents": [{
+            "parts": [
+                {"text": prompt},
+                {"inline_data": {
+                    "mime_type": "audio/wav",
+                    "data": base64.b64encode(wav_bytes).decode(),
+                }},
+            ]
+        }],
+        "generationConfig": {"temperature": 0.7},
     }
     for model in MODELS:
         try:
-            t0 = time.time()
             r = requests.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                params={"key": API_KEY}, json=body, timeout=20)
-            print(f"Gemini {model}: {r.status_code}, {time.time()-t0:.1f}s", flush=True)
-            if r.status_code == 200:
-                text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-                print("Gemini likhse:", text, flush=True)
-                heard, answer = "", ""
-                if "উত্তর:" in text:
-                    before, answer = text.split("উত্তর:", 1)
-                    answer = " ".join(answer.split())
-                    if "শুনলাম:" in before:
-                        heard = before.split("শুনলাম:", 1)[1].strip()
-                else:
-                    heard = text
-                return heard, answer or "আবার একটু পরিষ্কার করে বলো তো, ঠিক বুঝতে পারিনি।"
-            print(r.text[:200], flush=True)
+                params={"key": GEMINI_KEY},
+                json=payload,
+                timeout=60,
+            )
+            if r.status_code != 200:
+                print(model, r.status_code, r.text[:200])
+                continue
+            text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+            text = text.strip().strip("`")
+            if text.startswith("json"):
+                text = text[4:]
+            data = json.loads(text)
+            return data.get("heard", ""), data.get("reply", "")
         except Exception as e:
-            print(f"Gemini {model} error: {e}", flush=True)
-    return None, "দুঃখিত, এখন একটু ব্যস্ত আছি। আরেকবার বলো তো শুনি।"
+            print(model, "error:", e)
+    return "", ""
 
 async def tts_mp3(text):
-    comm = edge_tts.Communicate(text, "bn-BD-NabanitaNeural", rate="+5%")
-    out = b""
-    async for chunk in comm.stream():
+    communicate = edge_tts.Communicate(text, VOICE)
+    audio = b""
+    async for chunk in communicate.stream():
         if chunk["type"] == "audio":
-            out += chunk["data"]
-    return out
+            audio += chunk["data"]
+    return audio
 
-def text_to_pcm(text):
+def speak_pcm(text):
     mp3 = asyncio.run(tts_mp3(text))
-    decoded = miniaudio.decode(mp3,
+    decoded = miniaudio.decode(
+        mp3,
         output_format=miniaudio.SampleFormat.SIGNED16,
-        nchannels=1, sample_rate=16000)
+        nchannels=1,
+        sample_rate=16000,
+    )
     return decoded.samples.tobytes()
 
 @app.route("/health")
 def health():
-    return "OK"
+    return "ok"
+
+@app.route("/enroll", methods=["POST"])
+def enroll():
+    rate = int(request.headers.get("X-Rate", 16000))
+    emb = voice_embedding(request.get_data(), rate)
+    if emb is None:
+        return Response("voice pai nai", status=400)
+    csv = ",".join(f"{x:.5f}" for x in emb)
+    print("Enroll sample OK")
+    return Response(csv, mimetype="text/plain")
 
 @app.route("/talk", methods=["POST"])
 def talk():
-    pcm = request.get_data()
     rate = int(request.headers.get("X-Rate", 16000))
-    awake = request.headers.get("X-Awake", "1") == "1"
-    print(f"Audio: {len(pcm)} byte, rate {rate}, awake {awake}", flush=True)
-    heard, text = ask_gemini(pcm, rate)
-    print("Shunse:", heard, flush=True)
+    awake = request.headers.get("X-Awake", "0") == "1"
+    pcm = request.get_data()
 
-    if heard is None:
-        silent = not awake
-    else:
-        noise = heard in ("", "নেই", "নেই।") or heard.startswith(("[", "*", "("))
-        called, only_name = check_wake(heard)
-        silent = noise or (not awake and not called)
-        if only_name and not awake:
-            text = "হুম, বলো। শুনছি আমি।"
+    speaker, score = speaker_check(pcm, rate, request.headers.get("X-Voice", ""))
+    print(f"Speaker: {speaker} score: {score:.3f} awake: {awake}")
 
-    if silent:
-        print("Chup thaklam", flush=True)
-        resp = Response("", status=204)
-        resp.headers["X-Wake"] = "0"
-        return resp
+    heard, reply = ask_gemini(pcm_to_wav(pcm, rate), awake, speaker)
+    print("Heard:", heard)
+    print("Reply:", reply)
 
-    print("Reply bajbe:", text, flush=True)
-    resp = Response(text_to_pcm(text), mimetype="application/octet-stream")
-    resp.headers["X-Wake"] = "1"
-    return resp
+    heard_low = heard.lower()
+    wake = any(w in heard_low for w in WAKE_WORDS)
+    if not awake and not wake:
+        return Response(status=204, headers={
+            "X-Wake": "0",
+            "X-Speaker": speaker,
+            "X-Voice-Score": f"{score:.3f}",
+        })
+
+    if not reply:
+        reply = "vai bujhte pari nai, abar bolo to"
+    pcm_reply = speak_pcm(reply)
+    return Response(pcm_reply, mimetype="application/octet-stream", headers={
+        "X-Wake": "1" if wake else "0",
+        "X-Speaker": speaker,
+        "X-Voice-Score": f"{score:.3f}",
+    })
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
