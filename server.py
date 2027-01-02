@@ -104,7 +104,7 @@ def ask_gemini(wav_bytes, awake, speaker):
 {who}
 Uporer audio ta mon diye shono. Audio te Bangla kotha ase.
 Shudhu ei JSON ta dao, ar kichu na:
-{{"heard": "audio te ja bolse hুবহু Bangla te", "reply": "tomar uttor"}}
+{{"heard": "audio te ja bolse hubuhu Bangla te", "reply": "tomar uttor"}}
 Niyom:
 - Reply Roman Bangla te, 15 theke 22 word er moddhe, natural vabe.
 - Ja jano na ta banaiya bolba na. Weather, somoy, baire ki hoitese eigula na janle bolba jano na.
@@ -189,6 +189,16 @@ def talk():
     awake = request.headers.get("X-Awake", "0") == "1"
     pcm = request.get_data()
     print(f"Audio asche: {len(pcm)} byte, awake: {awake}")
+
+    samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+    if len(samples):
+        peak = np.max(np.abs(samples))
+        rms = np.sqrt(np.mean(samples ** 2))
+        clip = np.mean(np.abs(samples) > 32000) * 100
+        print(f"Peak: {peak:.0f} RMS: {rms:.0f} Clip: {clip:.1f}%")
+        if peak > 500:
+            samples = samples * (29000.0 / peak)
+            pcm = samples.astype(np.int16).tobytes()
 
     speaker, score = speaker_check(pcm, rate, request.headers.get("X-Voice", ""))
     print(f"Speaker: {speaker} score: {score:.3f}")
