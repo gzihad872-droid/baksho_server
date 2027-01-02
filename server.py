@@ -102,25 +102,28 @@ def ask_gemini(wav_bytes, awake, speaker):
         who = "Ke bolse jana nai."
     prompt = f"""Tumi Baksho, ekta choto Bangla voice assistant robot.
 {who}
-Audio ta shune shudhu ei JSON ta dao, ar kichu na:
-{{"heard": "ja shunso Bangla te", "reply": "tomar uttor"}}
+Uporer audio ta mon diye shono. Audio te Bangla kotha ase.
+Shudhu ei JSON ta dao, ar kichu na:
+{{"heard": "audio te ja bolse hুবহু Bangla te", "reply": "tomar uttor"}}
 Niyom:
 - Reply Roman Bangla te, 15 theke 22 word er moddhe, natural vabe.
 - Ja jano na ta banaiya bolba na. Weather, somoy, baire ki hoitese eigula na janle bolba jano na.
 - Shudhu 'Baksho' bolle choto kore sara dao, jemon 'ha vai bolo'.
-- Kotha bujhte na parle bolba abar bolte.
 """
     payload = {
         "contents": [{
             "parts": [
-                {"text": prompt},
-                {"inline_data": {
-                    "mime_type": "audio/wav",
+                {"inlineData": {
+                    "mimeType": "audio/wav",
                     "data": base64.b64encode(wav_bytes).decode(),
                 }},
+                {"text": prompt},
             ]
         }],
-        "generationConfig": {"temperature": 0.7},
+        "generationConfig": {
+            "temperature": 0.7,
+            "responseMimeType": "application/json",
+        },
     }
     for model in MODELS:
         try:
@@ -130,15 +133,20 @@ Niyom:
                 json=payload,
                 timeout=60,
             )
+            print(model, "status:", r.status_code)
             if r.status_code != 200:
-                print(model, r.status_code, r.text[:200])
+                print(r.text[:500])
                 continue
             text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+            print("Gemini raw:", text[:500])
             text = text.strip().strip("`")
             if text.startswith("json"):
                 text = text[4:]
-            data = json.loads(text)
-            return data.get("heard", ""), data.get("reply", "")
+            try:
+                data = json.loads(text)
+                return data.get("heard", ""), data.get("reply", "")
+            except json.JSONDecodeError:
+                return text, text
         except Exception as e:
             print(model, "error:", e)
     return "", ""
@@ -180,9 +188,10 @@ def talk():
     rate = int(request.headers.get("X-Rate", 16000))
     awake = request.headers.get("X-Awake", "0") == "1"
     pcm = request.get_data()
+    print(f"Audio asche: {len(pcm)} byte, awake: {awake}")
 
     speaker, score = speaker_check(pcm, rate, request.headers.get("X-Voice", ""))
-    print(f"Speaker: {speaker} score: {score:.3f} awake: {awake}")
+    print(f"Speaker: {speaker} score: {score:.3f}")
 
     heard, reply = ask_gemini(pcm_to_wav(pcm, rate), awake, speaker)
     print("Heard:", heard)
