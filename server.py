@@ -102,13 +102,16 @@ def ask_gemini(wav_bytes, awake, speaker):
         who = "Ke bolse jana nai."
     prompt = f"""Tumi Baksho, ekta choto Bangla voice assistant robot.
 {who}
-Uporer audio ta mon diye shono. Audio te Bangla kotha ase.
+Uporer audio ta mon diye shono. Audio te Bangla kotha thakteo pare, nao pare.
+"heard" e shudhu ja sotti shunso tai likhba. Kichu na shunle ba shudhu shobdo hoile "heard" khali rakho.
+Nije theke "Baksho" word bosaba na, audio te na thakle likhba na.
 Shudhu ei JSON ta dao, ar kichu na:
 {{"heard": "audio te ja bolse hubuhu Bangla te", "reply": "tomar uttor"}}
 Niyom:
-- Reply Roman Bangla te, 15 theke 22 word er moddhe, natural vabe.
+- Reply obosshoi Bangla horofe likhba, Roman Bangla ekdom na. Jemon: "হ্যাঁ ভাই বলো, আমি শুনতেছি"
+- Reply 15 theke 22 word er moddhe, natural vabe, bondhur moto kore.
 - Ja jano na ta banaiya bolba na. Weather, somoy, baire ki hoitese eigula na janle bolba jano na.
-- Shudhu 'Baksho' bolle choto kore sara dao, jemon 'ha vai bolo'.
+- Shudhu 'Baksho' bolle choto kore sara dao, jemon "হ্যাঁ ভাই বলো".
 """
     payload = {
         "contents": [{
@@ -152,7 +155,7 @@ Niyom:
     return "", ""
 
 async def tts_mp3(text):
-    communicate = edge_tts.Communicate(text, VOICE)
+    communicate = edge_tts.Communicate(text, VOICE, rate="-8%", pitch="-3Hz")
     audio = b""
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":
@@ -209,6 +212,8 @@ def talk():
 
     heard_low = heard.lower()
     wake = any(w in heard_low for w in WAKE_WORDS)
+    if not awake and speaker == "other":
+        wake = False
     if not awake and not wake:
         return Response(status=204, headers={
             "X-Wake": "0",
@@ -217,7 +222,7 @@ def talk():
         })
 
     if not reply:
-        reply = "vai bujhte pari nai, abar bolo to"
+        reply = "ভাই বুঝতে পারি নাই, আবার বলো তো"
     pcm_reply = speak_pcm(reply)
     return Response(pcm_reply, mimetype="application/octet-stream", headers={
         "X-Wake": "1" if wake else "0",
