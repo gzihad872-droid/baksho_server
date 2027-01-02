@@ -15,24 +15,26 @@ MODELS = [
 ]
 
 PROMPT = (
-    "তুমি BAKSHO, একটা বাংলা ভয়েস অ্যাসিস্ট্যান্ট। "
-    "অডিওটা মন দিয়ে শোনো। প্রথমে ব্যবহারকারী ঠিক যা বলেছে তা হুবহু লেখো, নিজে থেকে বানাবে না। "
-    "ব্যবহারকারী তোমাকে 'বাকশো' বলে ডাকতে পারে, ডাকলে শুনলাম লাইনে সেটা লিখবে। "
-    "তারপর সেই কথার উত্তর দাও, ব্যবহারকারীর কথা repeat করবে না। "
-    "শুধু 'বাকশো' বলে ডাকলে আর কিছু না বললে উত্তর হবে: হুম, বলো। "
-    "'বাকশো' বলে তারপর প্রশ্ন করলে নামটা বাদ দিয়ে প্রশ্নের উত্তর দাও। "
+    "তুমি একটা বাংলা ভয়েস অ্যাসিস্ট্যান্ট। "
+    "অডিওতে যা শোনা যায় ঠিক তাই লেখো, আন্দাজে কিছু বানাবে না। "
+    "পরিষ্কার মানুষের কথা না থাকলে শুনলাম লাইনে শুধু লেখো: নেই। "
+    "শুরুতে তোমাকে ডাকা কোনো নাম থাকলে সেটা বাদ দিয়ে বাকি কথার উত্তর দাও। "
     "ঠিক এই format এ লেখো:\n"
-    "শুনলাম: <ব্যবহারকারী যা বলেছে>\n"
-    "উত্তর: <বাংলায় ১-২ লাইন উত্তর>\n"
-    "কিছুই বুঝতে না পারলে উত্তর হবে: আবার একটু পরিষ্কার করে বলো তো।"
+    "শুনলাম: <যা শুনেছ>\n"
+    "উত্তর: <বাংলায় ১-২ লাইন উত্তর>"
 )
 
-def has_wake_word(heard):
+WAKE = ("বাক্স", "বাকশ", "বাকস", "বক্স", "বকশ", "baksho")
+
+
+def check_wake(heard):
+    """(ডেকেছে?, শুধু নাম বলেছে?)"""
     words = re.findall(r"[\w\u0980-\u09FF]+", heard.lower())
-    if not words:
-        return False
-    first = words[0]
-    return any(first.startswith(w) for w in ["বাক্স", "বাকশ", "বক্স", "বাকসো", "baksho"])
+    for i, word in enumerate(words[:2]):
+        if word.startswith(WAKE):
+            return True, len(words) == i + 1
+    return False, False
+
 
 def clean_audio(pcm, rate):
     a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
@@ -62,19 +64,26 @@ def clean_audio(pcm, rate):
     a = np.tanh(a / 20000) * 20000
     return np.clip(a, -32768, 32767).astype(np.int16).tobytes()
 
+
 def pcm_to_wav(pcm, rate):
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
-        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
         w.writeframes(pcm)
     return buf.getvalue()
 
+
 def ask_gemini(pcm, rate):
     wav_b64 = base64.b64encode(pcm_to_wav(clean_audio(pcm, rate), rate)).decode()
-    body = {"contents": [{"parts": [
-        {"text": PROMPT},
-        {"inlineData": {"mimeType": "audio/wav", "data": wav_b64}},
-    ]}]}
+    body = {
+        "contents": [{"parts": [
+            {"text": PROMPT},
+            {"inlineData": {"mimeType": "audio/wav", "data": wav_b64}},
+        ]}],
+        "generationConfig": {"temperature": 0},
+    }
     for model in MODELS:
         try:
             t0 = time.time()
@@ -92,13 +101,12 @@ def ask_gemini(pcm, rate):
                         heard = line.split(":", 1)[1].strip()
                     elif line.startswith("উত্তর:"):
                         answer = line.split(":", 1)[1].strip()
-                if not answer:
-                    answer = text
-                return heard, answer
+                return heard, answer or "আবার একটু পরিষ্কার করে বলো তো।"
             print(r.text[:200], flush=True)
         except Exception as e:
             print(f"Gemini {model} error: {e}", flush=True)
-    return "", "দুঃখিত, Gemini এখন ব্যস্ত। আবার বলো।"
+    return None, "দুঃখিত, Gemini এখন ব্যস্ত। আবার বলো।"
+
 
 async def tts_mp3(text):
     comm = edge_tts.Communicate(text, "bn-BD-NabanitaNeural", rate="+10%")
@@ -108,6 +116,7 @@ async def tts_mp3(text):
             out += chunk["data"]
     return out
 
+
 def text_to_pcm(text):
     mp3 = asyncio.run(tts_mp3(text))
     decoded = miniaudio.decode(mp3,
@@ -115,9 +124,11 @@ def text_to_pcm(text):
         nchannels=1, sample_rate=16000)
     return decoded.samples.tobytes()
 
+
 @app.route("/health")
 def health():
     return "OK"
+
 
 @app.route("/talk", methods=["POST"])
 def talk():
@@ -127,15 +138,27 @@ def talk():
     print(f"Audio: {len(pcm)} byte, rate {rate}, awake {awake}", flush=True)
     heard, text = ask_gemini(pcm, rate)
     print("Shunse:", heard, flush=True)
-    if not awake and not has_wake_word(heard):
-        print("Baksho bole nai, reply off", flush=True)
+
+    if heard is None:                       # Gemini কাজ করেনি
+        silent = not awake
+    else:
+        noise = heard in ("", "নেই", "নেই।") or heard.startswith(("[", "*", "("))
+        called, only_name = check_wake(heard)
+        silent = noise or (not awake and not called)
+        if only_name:
+            text = "হুম, বলো।"
+
+    if silent:
+        print("Chup thaklam", flush=True)
         resp = Response("", status=204)
         resp.headers["X-Wake"] = "0"
         return resp
+
     print("Reply bajbe:", text, flush=True)
     resp = Response(text_to_pcm(text), mimetype="application/octet-stream")
     resp.headers["X-Wake"] = "1"
     return resp
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
