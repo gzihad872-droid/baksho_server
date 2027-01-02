@@ -36,7 +36,7 @@ def voice_embedding(pcm_bytes, rate=16000):
         return None
     frames = np.array(frames)
     energies = np.array(energies)
-    cutoff = max(np.percentile(energies, 60), 1e-5)
+    cutoff = max(np.percentile(energies, 75), 1e-5)
     voiced = frames[energies >= cutoff]
     if len(voiced) < 10:
         voiced = frames
